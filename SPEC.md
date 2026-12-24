@@ -41,6 +41,9 @@ All tables are RFC-4180 CSV, UTF-8, header row required, gzip-compressed,
 * If the dataset has any embedding, the first two dimensions of the *default*
   embedding are appended as columns (`embedding1`, `embedding2`, made unique if
   needed) so a viewer can draw a plot from this one file.
+* A converter may instead point the `embedding1`/`embedding2` roles at two
+  existing numeric columns (e.g. `umap1`, `umap2`); nothing is appended then.
+  Viewers must take the column names from `obs.columns`.
 
 ## 3. `var.csv.gz` — genes
 
@@ -112,6 +115,7 @@ quant:
   digits: 2
   zeros: "omitted"
   layer: "X"
+  values: "other"             # counts | other (see below)
 obs:
   file: "obs.csv.gz"
   columns:                   # roles -> obs column names; only barcode is required
@@ -129,6 +133,15 @@ embeddings:
 
 * All paths are relative to the manifest's folder (joined with `mgifPath`).
   Remote datasets work the same way over HTTP(S) by joining the base URL.
+* `var.active_gene_column` names the `var.file` column shown to people. The
+  converters use an existing `gene_label` or `id_name` column, else build
+  `gene_label` as `SYMBOL (gene)` from a symbol column, else use `gene`.
+  `--label-column` and `--symbol-column` override the choice.
+* `quant.values` is `counts` when every exported non-zero value is a
+  non-negative whole number, otherwise `other`. Readers should depth-normalize
+  `counts` using `obs.columns.total_counts`; if the source has no such column,
+  the converter writes per-cell sums of the exported matrix. The key is optional:
+  datasets written before it was added do not have it.
 * Roles without a matching obs column (e.g. no cluster) are simply omitted.
 * Unknown keys must be ignored by readers (forward compatibility); a reader
   should refuse `mgif_version` with a different major number.

@@ -41,6 +41,11 @@ TOTAL_COUNTS_CANDIDATES = [
     "total_counts", "ncount_rna", "n_counts", "numi", "nucleotides", "sum",
     "library_size",
 ]
+# var columns that already hold a readable label, e.g. "PRDM16 (ENSG...)"
+LABEL_CANDIDATES = ["gene_label", "id_name"]
+SYMBOL_CANDIDATES = [
+    "symbol", "gene_symbol", "gene_symbols", "gene_name", "feature_name",
+]
 EMBEDDING_PREFERENCE = ["umap", "tsne", "t-sne", "phate", "pca"]
 
 
@@ -207,6 +212,26 @@ def write_gene_files(indptr, indices, data, barcodes, stems, gene_dir,
             _progress(_chunk_worker(sp))
 
 
+def make_gene_label(symbol, gene_id):
+    """'SYMBOL (id)', or just the id when there is no separate symbol."""
+    s = "" if pd.isna(symbol) else str(symbol).strip()
+    if not s or s == gene_id:
+        return gene_id
+    return s if gene_id in s else f"{s} ({gene_id})"
+
+
+def looks_like_counts(data, step=1_000_000):
+    """True if the non-zero values are all non-negative whole numbers."""
+    data = np.asarray(data)
+    if not data.size:
+        return False
+    for a in range(0, data.size, step):  # in pieces, to limit temporary memory
+        x = data[a:a + step]
+        if not np.all((x >= 0) & (np.mod(x, 1) == 0)):
+            return False
+    return True
+
+
 # --------------------------------------------------------------------------
 # dataset writer
 # --------------------------------------------------------------------------
@@ -215,11 +240,14 @@ def write_mgif(out_dir, csc, obs, var, embeddings=None, *,
                title=None, description=None, digits=2, processes=1,
                chunk_size=250, embedding_key=None, celltype_column=None,
                cluster_column=None, total_counts_column=None,
-               max_embedding_dims=50, overwrite=False):
+               max_embedding_dims=50, overwrite=False, embedding_columns=None,
+               label_column=None, symbol_column=None):
     """
     csc: tuple (indptr, indices, data) of a CSC matrix, shape (n_cells, n_genes)
     obs: DataFrame indexed by barcode;  var: DataFrame indexed by gene id
     embeddings: {key: ndarray (n_cells, k>=2)}
+    embedding_columns: two numeric obs columns to plot, instead of an entry of
+    embeddings (embedding_key)
     """
     indptr, indices, data = csc
     embeddings = dict(embeddings or {})
@@ -228,6 +256,22 @@ def write_mgif(out_dir, csc, obs, var, embeddings=None, *,
         raise ValueError(f"CSC indptr length {len(indptr)} != n_genes+1 ({n_genes + 1})")
     if n_cells and len(indices) and indices.max() >= n_cells:
         raise ValueError("CSC row index exceeds number of cells in obs")
+
+    if embedding_columns is not None:  # check before anything is written
+        embedding_columns = list(embedding_columns)
+        if embedding_key is not None:
+            raise ValueError("Give either embedding_key or embedding_columns, not both")
+        if len(embedding_columns) != 2 or embedding_columns[0] == embedding_columns[1]:
+            raise ValueError("embedding_columns must be two different obs columns")
+        for c in embedding_columns:
+            if c == "barcode" or c not in obs.columns:
+                raise ValueError(f"Embedding column '{c}' not found in obs: {list(obs.columns)}")
+            if obs[c].dtype.kind not in "iuf":
+                raise ValueError(f"Embedding column '{c}' is not numeric ({obs[c].dtype})")
+            n_empty = int(obs[c].isna().sum())
+            if n_empty:
+                print(f"WARNING: embedding column '{c}' is empty for {n_empty} cells.",
+                      file=sys.stderr)
 
     if os.path.exists(os.path.join(out_dir, "mgif.yaml")) and not overwrite:
         raise FileExistsError(f"{out_dir} already holds an mgif dataset; use overwrite=True")
@@ -253,6 +297,15 @@ def write_mgif(out_dir, csc, obs, var, embeddings=None, *,
         print("NOTE: duplicate gene ids were made unique; originals kept in var 'gene_original'.",
               file=sys.stderr)
     var_out = pd.concat([pd.DataFrame(first), var_out], axis=1)
+    # ---- column shown to people in place of the gene id
+    label = _pick(var_out.columns, label_column,
+                  [] if symbol_column else LABEL_CANDIDATES)
+    if label is None:
+        symbol = _pick(var_out.columns, symbol_column, SYMBOL_CANDIDATES)
+        if symbol is not None:
+            label = _unique_col(var_out.columns, "gene_label")
+            var_out[label] = [make_gene_label(s, g)
+                              for s, g in zip(var_out[symbol], gene_ids)]
     var_out.to_csv(os.path.join(out_dir, "var.csv.gz"), index=False)
 
     # ---- embeddings -----------------------------------------------------
@@ -278,7 +331,9 @@ def write_mgif(out_dir, csc, obs, var, embeddings=None, *,
     if "barcode" in obs_out.columns:
         obs_out = obs_out.rename(columns={"barcode": "barcode_original"})
     obs_cols = {"barcode": "barcode"}
-    if default_key is not None:
+    if embedding_columns is not None:
+        obs_cols.update(embedding1=embedding_columns[0], embedding2=embedding_columns[1])
+    elif default_key is not None:
         e = emb_arrays[default_key]
         e1 = _unique_col(obs_out.columns, "embedding1")
         e2 = _unique_col(obs_out.columns, "embedding2")
@@ -287,6 +342,16 @@ def write_mgif(out_dir, csc, obs, var, embeddings=None, *,
     obs_cols["celltype"] = _pick(obs_out.columns, celltype_column, CELLTYPE_CANDIDATES)
     obs_cols["cluster"] = _pick(obs_out.columns, cluster_column, CLUSTER_CANDIDATES)
     obs_cols["total_counts"] = _pick(obs_out.columns, total_counts_column, TOTAL_COUNTS_CANDIDATES)
+    # viewers need to know about raw counts, and the depth to normalize them by
+    values = "counts" if looks_like_counts(data) else "other"
+    if values == "counts" and obs_cols["total_counts"] is None:
+        name = _unique_col(obs_out.columns, "total_counts")
+        obs_out[name] = np.bincount(np.asarray(indices, dtype=np.int64),
+                                    weights=np.asarray(data, dtype=np.float64),
+                                    minlength=n_cells).astype(np.int64)
+        obs_cols["total_counts"] = name
+        print(f"NOTE: values are raw counts; per-cell totals written to obs '{name}'.",
+              file=sys.stderr)
     obs_out.insert(0, "barcode", barcodes)
     obs_out.to_csv(os.path.join(out_dir, "obs.csv.gz"), index=False)
 
@@ -308,9 +373,10 @@ def write_mgif(out_dir, csc, obs, var, embeddings=None, *,
         "n_genes": n_genes,
         "mgifPath": ".",
         "var": {"file": "var.csv.gz", "gene_column": "gene", "file_column": "file",
-                "active_gene_column": "gene"},
+                "active_gene_column": label or "gene"},
         "quant": {"dir": "genes", "barcode": "barcode", "expression": "expression",
-                  "digits": digits, "zeros": "omitted", "layer": layer},
+                  "digits": digits, "zeros": "omitted", "layer": layer,
+                  "values": values},
         "obs": {"file": "obs.csv.gz", "columns": obs_cols},
         "embeddings": emb_entries or None,
     }
@@ -331,6 +397,6 @@ def _unique_col(existing, name):
 def _pick(columns, requested, candidates):
     if requested:
         if requested not in columns:
-            raise KeyError(f"Requested obs column '{requested}' not found")
+            raise KeyError(f"Requested column '{requested}' not found")
         return requested
     return guess_column(columns, candidates)

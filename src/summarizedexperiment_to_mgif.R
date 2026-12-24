@@ -63,6 +63,8 @@ se_to_mgif <- function(se, out_dir, assay = NULL, gene_name_column = NULL,
     var[[gene_name_column]] <- NULL
   }
   if (is.null(gene_ids)) stop("rownames(se) is NULL and no --gene-name-column given: mgif needs gene ids.")
+  if (nrow(var) != nrow(se) || nrow(obs) != ncol(se))
+    stop("Metadata/object shape mismatch: var ", nrow(var), " vs ", nrow(se), " genes; obs ", nrow(obs), " vs ", ncol(se), " cells")
   rownames(var) <- NULL
 
   # ---- embeddings (SingleCellExperiment)
@@ -99,14 +101,16 @@ if (sys.nframe() == 0 && !interactive()) {
       make_option("--input", type = "character", help = ".rds of a (Single Cell)Experiment, or an HDF5-backed SE folder"),
       make_option("--output", type = "character", help = "output mgif folder"),
       make_option("--assay", type = "character", default = NULL, help = "assay name (default: logcounts>normcounts>counts>first)"),
-      make_option("--gene-name-column", type = "character", default = NULL, help = "rowData column to use as gene id instead of rownames"),
+      make_option("--gene-name-column", dest = "gene_name_column", type = "character", default = NULL, help = "rowData column to use as gene id instead of rownames"),
       make_option("--cores", type = "integer", default = 1L, help = "parallel workers [1]"),
       make_option("--digits", type = "integer", default = 2L, help = "decimals kept [2]"),
       make_option("--embedding", type = "character", default = NULL, help = "default reducedDim for plotting"),
-      make_option("--celltype-column", type = "character", default = NULL),
-      make_option("--cluster-column", type = "character", default = NULL),
-      make_option("--total-counts-column", type = "character", default = NULL),
-      make_option("--chunk-size", type = "integer", default = 250L, help = "genes per chunk [250]"),
+      make_option("--label-column", dest = "label_column", type = "character", default = NULL, help = "gene metadata column shown as the gene name"),
+      make_option("--symbol-column", dest = "symbol_column", type = "character", default = NULL, help = "gene symbol column, used to build 'SYMBOL (id)' labels"),
+      make_option("--celltype-column", dest = "celltype_column", type = "character", default = NULL),
+      make_option("--cluster-column", dest = "cluster_column", type = "character", default = NULL),
+      make_option("--total-counts-column", dest = "total_counts_column", type = "character", default = NULL),
+      make_option("--chunk-size", dest = "chunk_size", type = "integer", default = 250L, help = "genes per chunk [250]"),
       make_option("--title", type = "character", default = NULL),
       make_option("--description", type = "character", default = NULL),
       make_option("--overwrite", action = "store_true", default = FALSE))))
@@ -116,6 +120,7 @@ if (sys.nframe() == 0 && !interactive()) {
                   source_file = o$input, cores = o$cores, digits = o$digits,
                   embedding_key = o$embedding, celltype_column = o$celltype_column,
                   cluster_column = o$cluster_column, total_counts_column = o$total_counts_column,
+                  label_column = o$label_column, symbol_column = o$symbol_column,
                   chunk_size = o$chunk_size, title = o$title, description = o$description,
                   overwrite = o$overwrite)
   message("Wrote mgif: ", o$output, " (", m$n_cells, " cells x ", m$n_genes, " genes)")

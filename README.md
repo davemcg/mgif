@@ -24,6 +24,13 @@ tests/test_core.py                 tests for the Python core + validator
 python src/h5ad_to_mgif.py data.h5ad out/ds.mgif --layer log1p_norm --processes 8 \
     --title "My dataset"          # --use-raw, --var-name-column gene_symbols, --embedding X_umap ...
 
+# AnnData plus cell metadata kept in a separate file (.csv/.tsv, optionally .gz)
+python src/h5ad_to_mgif.py data.h5ad out/ds.mgif \
+    --obs-file cell_meta.csv --obs-barcode-column barcode
+
+# plot two obs (or --obs-file) columns instead of an obsm embedding
+python src/h5ad_to_mgif.py data.h5ad out/ds.mgif --embedding-columns umap1 umap2
+
 # Seurat v4/v5
 Rscript src/seurat_to_mgif.R --input obj.rds --output out/ds.mgif --assay RNA --layer data --cores 8
 

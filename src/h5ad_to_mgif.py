@@ -7,6 +7,15 @@ Example
     python h5ad_to_mgif.py data.h5ad out/my_dataset.mgif \
         --layer log1p_norm --processes 8 --title "My dataset"
 
+Cell metadata kept outside the h5ad can be added with --obs-file (CSV, or
+TSV if named .tsv/.txt; optionally gzipped), one row per cell:
+    python h5ad_to_mgif.py data.h5ad out/my_dataset.mgif \
+        --obs-file cell_meta.csv.gz --obs-barcode-column barcode
+
+To plot two numeric obs (or --obs-file) columns rather than an obsm entry:
+    python h5ad_to_mgif.py data.h5ad out/my_dataset.mgif \
+        --embedding-columns umap1 umap2
+
 Requires: anndata, numpy, pandas, scipy   (scanpy is NOT required)
 """
 
@@ -33,7 +42,57 @@ def _to_csc_arrays(X):
     return X.indptr, X.indices, X.data
 
 
-def convert(h5ad, out_dir, layer=None, use_raw=False, var_name_column=None, **kw):
+def merge_obs_file(obs, obs_file, barcode_column=None):
+    """
+    Left-join an external cell metadata table onto obs (indexed by barcode).
+
+    Cells and their order come from obs. File columns replace obs columns of
+    the same name. barcode_column defaults to 'barcode' if present, otherwise
+    the first column (e.g. the unnamed row names written by R's write.csv).
+    """
+    name = obs_file.lower()
+    name = name[:-3] if name.endswith(".gz") else name
+    sep = "\t" if name.endswith((".tsv", ".txt")) else ","
+
+    header = list(pd.read_csv(obs_file, sep=sep, nrows=0).columns)
+    if barcode_column is None:
+        barcode_column = "barcode" if "barcode" in header else header[0]
+    if barcode_column not in header:
+        raise SystemExit(f"Barcode column '{barcode_column}' not in {obs_file}: {header}")
+
+    meta = pd.read_csv(obs_file, sep=sep, dtype={barcode_column: str},
+                       low_memory=False).set_index(barcode_column)
+    if meta.index.hasnans:
+        raise SystemExit(f"{obs_file} has empty barcodes")
+    if meta.index.has_duplicates:
+        dup = list(meta.index[meta.index.duplicated()][:5])
+        raise SystemExit(f"{obs_file} has duplicated barcodes, e.g. {dup}")
+
+    found = obs.index.isin(meta.index)
+    if not found.any():
+        raise SystemExit(
+            f"No barcodes in {obs_file} match the h5ad. "
+            f"h5ad: {list(obs.index[:3])}  file: {list(meta.index[:3])}")
+    n_missing, n_extra = int((~found).sum()), int((~meta.index.isin(obs.index)).sum())
+    if n_missing:
+        print(f"WARNING: {n_missing} of {len(obs)} cells are not in {obs_file}; "
+              "their new columns are empty.", file=sys.stderr)
+    if n_extra:
+        print(f"NOTE: ignoring {n_extra} rows of {obs_file} with no matching cell.",
+              file=sys.stderr)
+
+    # nullable types, so that missing cells don't turn integers into floats (1 -> 1.0)
+    for col in meta.columns:
+        if meta[col].dtype.kind in "iu":
+            meta[col] = meta[col].astype("Int64")
+        elif meta[col].dtype.kind == "b":
+            meta[col] = meta[col].astype("boolean")
+
+    return obs.drop(columns=meta.columns, errors="ignore").join(meta)
+
+
+def convert(h5ad, out_dir, layer=None, use_raw=False, var_name_column=None,
+            obs_file=None, obs_barcode_column=None, **kw):
     import anndata as ad
 
     adata = ad.read_h5ad(h5ad)
@@ -58,6 +117,8 @@ def convert(h5ad, out_dir, layer=None, use_raw=False, var_name_column=None, **kw
 
     obs = adata.obs.copy()
     obs.index = obs.index.astype(str)
+    if obs_file:
+        obs = merge_obs_file(obs, obs_file, obs_barcode_column)
 
     embeddings = {}
     for key in adata.obsm_keys():
@@ -83,8 +144,20 @@ def main():
     p.add_argument("--var-name-column",
                    help="use this var column as the gene id instead of the var index "
                         "(e.g. 'gene_symbols' when the index is Ensembl)")
-    p.add_argument("--embedding", dest="embedding_key",
+    emb = p.add_mutually_exclusive_group()
+    emb.add_argument("--embedding-columns", nargs=2, metavar=("X", "Y"),
+                     help="two numeric obs (or --obs-file) columns to use as the plotting embedding")
+    emb.add_argument("--embedding", dest="embedding_key",
                    help="obsm key used as the default plotting embedding (default: umap > tsne > pca)")
+    p.add_argument("--obs-file",
+                   help="extra cell metadata (.csv/.tsv, optionally .gz) joined to obs by "
+                        "barcode; its columns replace obs columns of the same name")
+    p.add_argument("--obs-barcode-column",
+                   help="barcode column in --obs-file (default: 'barcode', else the first column)")
+    p.add_argument("--label-column",
+                   help="var column shown as the gene name (default: gene_label or id_name)")
+    p.add_argument("--symbol-column",
+                   help="var column of gene symbols, used to build 'SYMBOL (id)' labels")
     p.add_argument("--celltype-column")
     p.add_argument("--cluster-column")
     p.add_argument("--total-counts-column")
@@ -97,11 +170,17 @@ def main():
     p.add_argument("--overwrite", action="store_true")
     a = p.parse_args()
 
+    if a.obs_barcode_column and not a.obs_file:
+        p.error("--obs-barcode-column needs --obs-file")
+
     m = convert(
         a.h5ad, a.out_dir, layer=a.layer, use_raw=a.use_raw,
-        var_name_column=a.var_name_column, title=a.title, description=a.description,
+        var_name_column=a.var_name_column,
+        obs_file=a.obs_file, obs_barcode_column=a.obs_barcode_column, title=a.title, description=a.description,
         digits=a.digits, processes=a.processes, chunk_size=a.chunk_size,
-        embedding_key=a.embedding_key, celltype_column=a.celltype_column,
+        embedding_key=a.embedding_key,
+        label_column=a.label_column, symbol_column=a.symbol_column,
+        embedding_columns=a.embedding_columns, celltype_column=a.celltype_column,
         cluster_column=a.cluster_column, total_counts_column=a.total_counts_column,
         max_embedding_dims=a.max_embedding_dims, overwrite=a.overwrite,
     )
