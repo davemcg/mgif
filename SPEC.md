@@ -169,29 +169,4 @@ g = pd.read_csv(f"{d}/{m['quant']['dir']}/" + var.loc[var.gene == "RHO", "file"]
 obs["RHO"] = obs.barcode.map(g.set_index("barcode").expression).fillna(0)
 ```
 
-## Differences from v0.x
 
-| | v0.x (current Shiny app) | v1.0 |
-|---|---|---|
-| gene files | next to metadata, named from the sanitised gene id | in `genes/`, located through `var.file` |
-| manifest | YAML with absolute paths (`mgifPath`, `var.file`, `obs.file`) or the 4-column `.mgif` text schema | `mgif.yaml` inside the folder, relative paths; v0.x keys (`mgifPath`, `var.file`, `var.active_gene_column`, `quant.*`, `obs.file`, `obs.columns.*`) are kept |
-| gene-file naming collisions | possible (`HLA-A` and `HLA/A` both → `HLA_A`; case on macOS) | prevented and recorded in `var.file` |
-| embeddings | only `obs` umap columns | also all embeddings in `embeddings/` |
-| zero-expression genes | file missing (R converter) | header-only file |
-| validation | none | `src/mgif_validate.py` |
-
-Migrating the Shiny loader is a small change: resolve
-`mgif.yaml`, then fetch `file.path(mgifPath, quant$dir, var$file[var$gene == g])`
-instead of `paste0(mgifPath, "/", g, ".csv.gz")`.
-
-## Design notes / limits
-
-* One file per gene means ~20–40k small files. That is fine on local disk,
-  NFS, and static hosting; it is slow to `rsync` and wasteful on filesystems
-  with large block sizes. (Sharding into subfolders by first letter would be a
-  backward-compatible v1.x addition via `quant.dir` templating; not defined yet.)
-* Sparse CSV gene files trade a little size for zero tooling requirements.
-  Binary/columnar variants (Parquet, Arrow) are possible future `quant.format`
-  values; v1.0 readers only need gzip + CSV.
-* Only one expression matrix is exported per dataset. To expose several
-  (counts and log-normalised) write two mgif folders.
